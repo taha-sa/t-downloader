@@ -20,10 +20,33 @@ const ITEMS = () => [
   { id: "td-media", title: L.t("ExtVideoDownload"), contexts: ["video", "audio"] },
 ];
 
+let menuCreating = false;
+let menuDirty = false;
 export function createMenus() {
+  if (menuCreating) {
+    menuDirty = true;
+    return;
+  }
+  menuCreating = true;
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
-    for (const it of ITEMS()) chrome.contextMenus.create(it);
+    const list = ITEMS();
+    let left = list.length;
+    const done = () => {
+      void chrome.runtime.lastError;
+      if (--left > 0) return;
+      menuCreating = false;
+      if (menuDirty) {
+        menuDirty = false;
+        createMenus();
+      }
+    };
+    if (left === 0) {
+      menuCreating = false;
+      if (menuDirty) { menuDirty = false; createMenus(); }
+      return;
+    }
+    for (const it of list) chrome.contextMenus.create(it, done);
   });
 }
 

@@ -1312,6 +1312,28 @@ await test("sağ tık 'tüm linkleri indir': düz HTML/gezinme linklerini atlar,
   const got = sent.filter((x) => x.type === "download").map((m) => m.url);
   assert.deepEqual(got, ["https://dl.test/files/report.pdf", "https://dl.test/files/archive.zip", "https://dl.test/export?id=9"]);
 });
+await test("createMenus: eşzamanlı çağrıları sıraya alır, çift menü id oluşturmaz", async () => {
+  const prevMenus = chrome.contextMenus;
+  const active = new Set();
+  const createdIds = [];
+  let dupes = 0;
+  chrome.contextMenus = {
+    removeAll(cb) { setTimeout(() => { active.clear(); cb?.(); }, 15); },
+    create(it, cb) {
+      if (active.has(it.id)) dupes++;
+      active.add(it.id);
+      createdIds.push(it.id);
+      setTimeout(() => cb?.(), 5);
+    },
+  };
+  menus.createMenus();
+  menus.createMenus();
+  await sleep(80);
+  chrome.contextMenus = prevMenus;
+  assert.equal(dupes, 0);
+  assert.equal(active.size, 4);
+  assert.equal(createdIds.length, 8);
+});
 
 console.log(`
 ${passed} test geçti`);
