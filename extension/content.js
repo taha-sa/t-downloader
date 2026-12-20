@@ -198,7 +198,15 @@
   try {
     chrome.runtime.onMessage.addListener((msg, _s, sendResponse) => {
       if (msg && msg.kind === "collectLinks") {
-        sendResponse({ urls: collectLinks(!!msg.selectionOnly) });
+        const urls = collectLinks(!!msg.selectionOnly);
+        const downloadUrls = [];
+        const sel = msg.selectionOnly ? window.getSelection() : null;
+        for (const a of document.querySelectorAll("a[href][download]")) {
+          if (sel && (sel.isCollapsed || !sel.containsNode(a, true))) continue;
+          if (/^https?:/i.test(a.href)) downloadUrls.push(a.href);
+          if (downloadUrls.length >= 500) break;
+        }
+        sendResponse({ urls, downloadUrls });
       }
       return false;
     });

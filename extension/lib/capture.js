@@ -98,6 +98,21 @@ export async function sendDownload(info) {
 // Yalnızca şu an başlayan indirmeler yakalanır; aynı indirme iki kez sorulmaz.
 const MAX_AGE_MS = 30 * 1000;
 const seen = new Set();
+const recentAutoUrls = new Map();
+export const urlDedup = { windowMs: 3000 };
+export function clearRecentUrls() { recentAutoUrls.clear(); }
+function isRecentAutoUrl(url, now = Date.now()) {
+  const prev = recentAutoUrls.get(url);
+  if (prev !== undefined && now - prev < urlDedup.windowMs) return true;
+  recentAutoUrls.set(url, now);
+  if (recentAutoUrls.size > 200) {
+    for (const [k, t] of recentAutoUrls) {
+      if (now - t >= urlDedup.windowMs) recentAutoUrls.delete(k);
+    }
+    if (recentAutoUrls.size > 200) recentAutoUrls.delete(recentAutoUrls.keys().next().value);
+  }
+  return false;
+}
 export function isFreshDownload(item, now = Date.now()) {
   if (item.state && item.state !== "in_progress") return false;
   const started = Date.parse(item.startTime || "");
@@ -226,6 +241,7 @@ export function onDeterminingFilename(item, suggest) {
     try {
       const url = item.finalUrl || item.url || "";
       if (skipReason(item, url)) { await release(); return; }
+      if (!isFreshDownload(item)) { await release(); return; }                // tarayici acilisindaki eski/tekrarlanan indirmeleri atla
       if (legacy.has(item.id)) { await release(); return; }                     // yavas basliklarda eski yol onceden devraldi
       await settings.ready;
       const eff = settings.effective();
@@ -235,6 +251,7 @@ export function onDeterminingFilename(item, suggest) {
       const fileSize = item.fileSize > 0 ? item.fileSize : item.totalBytes > 0 ? item.totalBytes : -1;
       const d = { url, referrer: item.referrer || "", filename, fileSize };
       if (!decideCapture(eff, d).capture) { await release(); return; }          // tur/boyut/site kurali: tarayici indirsin
+      if (isRecentAutoUrl(url)) { await release(); return; }                    // 3 sn icinde ayni URL tekrari -> spam yok
       if (!native.isConnected()) { native.connect(); if (!native.isConnected()) { await release(); return; } }
 
       const accepted = await sendDownload({ ...d, mime: item.mime || "", browserId: item.id, timeoutMs: takeover.ackMs });

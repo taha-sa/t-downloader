@@ -103,7 +103,31 @@ public sealed class HostRunner
     }
 
     private DateTime _lastLaunchOk = DateTime.MinValue;
+    private readonly object _spoolDedupLock = new();
+    private readonly Dictionary<string, DateTime> _recentSpoolUrls = new(StringComparer.OrdinalIgnoreCase);
     public Func<bool> IsAppProcessRunning { get; set; } = DefaultIsAppProcessRunning;
+
+    public static bool IsDuplicateSpoolUrl(IDictionary<string, DateTime> recent, string url, DateTime utcNow, TimeSpan window)
+    {
+        if (string.IsNullOrEmpty(url)) return false;
+        if (recent.TryGetValue(url, out var prev) && utcNow - prev < window)
+            return true;
+        recent[url] = utcNow;
+        if (recent.Count > 100)
+        {
+            foreach (var kv in recent.Where(kv => utcNow - kv.Value >= window).ToList())
+                recent.Remove(kv.Key);
+            while (recent.Count > 100)
+                recent.Remove(recent.OrderBy(kv => kv.Value).First().Key);
+        }
+        return false;
+    }
+
+    private bool CheckRecentSpoolDuplicate(string url)
+    {
+        lock (_spoolDedupLock)
+            return IsDuplicateSpoolUrl(_recentSpoolUrls, url, DateTime.UtcNow, TimeSpan.FromSeconds(5));
+    }
 
     public static bool DefaultIsAppProcessRunning()
     {
@@ -134,6 +158,13 @@ public sealed class HostRunner
         {
             _log.Write($"App yok/başlatılamaz; download {d.RequestId} reddedildi (tarayıcı kendi indirsin).");
             await WriteToBrowserAsync(new DownloadResultMessage(d.RequestId, false), ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (CheckRecentSpoolDuplicate(d.Url))
+        {
+            _log.Write($"Yinelenen indirme atlandı (5 sn içinde spool edildi): {d.RequestId}");
+            await WriteToBrowserAsync(new DownloadResultMessage(d.RequestId, true), ct).ConfigureAwait(false);
             return;
         }
 

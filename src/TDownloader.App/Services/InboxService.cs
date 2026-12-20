@@ -18,6 +18,8 @@ public sealed class InboxService : IDisposable
     private FileSystemWatcher? _watcher;
     private System.Threading.Timer? _debounce, _fallback;
     private int _draining;
+    private HashSet<string>? _batchUrls;
+    private List<string>? _batchFailed;
 
     /// <param name="submit">İsteği işleme alır; Accepted=true ise iş bitince completed(true: hatasız, false: hata) çağrılır.</param>
     /// <param name="onFailed">Bir dosya failed\ altına taşındığında (neden: hata/süre aşımı/bozuk) kullanıcıya bildirmek için.</param>
@@ -28,6 +30,8 @@ public sealed class InboxService : IDisposable
 
     private DrainAction Handle(DownloadMessage msg, string path)
     {
+        if (_batchUrls != null && !_batchUrls.Add(msg.Url))
+            return DrainAction.Done;                                    // aynı boşaltma turunda yinelenen URL: sessizce temizle
         string id = Path.GetFileNameWithoutExtension(path);
         if (!_inflight.TryAdd(id, 0)) return DrainAction.Pending;       // zaten işleniyor
         bool started = false;
@@ -82,9 +86,23 @@ public sealed class InboxService : IDisposable
     public int Drain()
     {
         if (Interlocked.Exchange(ref _draining, 1) == 1) return 0;
-        try { return InboxSpool.Drain(_dir, Handle, null, (p, _) => Notify(p)); }
+        var batchUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var batchFailed = new List<string>();
+        _batchUrls = batchUrls;
+        _batchFailed = batchFailed;
+        try
+        {
+            return InboxSpool.Drain(_dir, Handle, null, (p, _) => batchFailed.Add(p));
+        }
         catch (Exception) { return 0; }
-        finally { Interlocked.Exchange(ref _draining, 0); }
+        finally
+        {
+            _batchUrls = null;
+            _batchFailed = null;
+            Interlocked.Exchange(ref _draining, 0);
+            if (batchFailed.Count == 1) Notify(batchFailed[0]);
+            else if (batchFailed.Count > 1) Notify($"{batchFailed.Count} bekleyen indirme işlenemedi");
+        }
     }
 
     public void Dispose()

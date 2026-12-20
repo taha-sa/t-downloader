@@ -15,4 +15,17 @@ public class HostThrottleTests
         // Süre doldu ve uygulama çalışıyor -> başlatma denemesi yapılabilir.
         Assert.True(HostRunner.ShouldLaunchApp(now.AddSeconds(-6), now, throttle, () => true));
     }
+
+    [Fact]
+    public void IsDuplicateSpoolUrl_SuppressesSameUrlWithinWindow()
+    {
+        var recent = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        var now = DateTime.UtcNow;
+        var window = TimeSpan.FromSeconds(5);
+
+        Assert.False(HostRunner.IsDuplicateSpoolUrl(recent, "https://example.com/a.zip", now, window));
+        Assert.True(HostRunner.IsDuplicateSpoolUrl(recent, "https://example.com/a.zip", now.AddSeconds(2), window));
+        Assert.False(HostRunner.IsDuplicateSpoolUrl(recent, "https://example.com/b.zip", now.AddSeconds(2), window));
+        Assert.False(HostRunner.IsDuplicateSpoolUrl(recent, "https://example.com/a.zip", now.AddSeconds(6), window));
+    }
 }

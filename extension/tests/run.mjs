@@ -1134,6 +1134,7 @@ const det = (it) => new Promise((resolve) => {
 });
 const resetDet = () => {
   sent.length = 0; calls.length = 0; uiCalls.length = 0; hostBehavior = "accept"; hostDelayMs = 0;
+  capture.clearRecentUrls();
   settings.applyAppSettings({ interceptEnabled: true, minFileSizeKb: 0, excludedSites: [], fileTypes: [] });
   settings.setUserCapture(true);
   native.connect();
@@ -1280,6 +1281,36 @@ await test("localization: app language overrides browser language and unsupporte
 await test("localization: desktop settings propagate the selected language", () => {
   settings.applyAppSettings({ language: "de-DE" });
   assert.equal(settings.uiConfig().language, "de-DE");
+});
+await test("onDeterminingFilename: eski/tamamlanmış indirme ve 3 sn içi aynı URL -> atlanır", async () => {
+  resetDet();
+  const old = new Date(Date.now() - 3600_000).toISOString();
+  assert.equal((await det(item({ state: "complete", startTime: old }))).suggested, 1);
+  assert.equal((await det(item({ state: "in_progress", startTime: old }))).suggested, 1);
+  assert.equal((await det(item({ state: "interrupted" }))).suggested, 1);
+  assert.equal(sent.filter((x) => x.type === "download").length, 0);
+
+  const nowIso = new Date().toISOString();
+  const first = item({ state: "in_progress", startTime: nowIso, url: "https://dl.test/burst/a.zip", finalUrl: "https://dl.test/burst/a.zip" });
+  const dup = item({ state: "in_progress", startTime: nowIso, url: "https://dl.test/burst/a.zip", finalUrl: "https://dl.test/burst/a.zip" });
+  assert.equal((await det(first)).suggested, 0);
+  assert.equal((await det(dup)).suggested, 1);
+  assert.equal(sent.filter((x) => x.type === "download").length, 1);
+});
+await test("sağ tık 'tüm linkleri indir': düz HTML/gezinme linklerini atlar, indirilebilir dosyaları ve download özniteliklileri alır", async () => {
+  sent.length = 0; calls.length = 0; hostBehavior = "accept"; hostDelayMs = 0;
+  const urls = [
+    "https://www.youtube.com/about/policies/",
+    "https://www.youtube.com/feed/trending",
+    "https://dl.test/files/report.pdf",
+    "https://dl.test/files/archive.zip",
+    "https://dl.test/export?id=9",
+  ];
+  chrome.tabs.sendMessage = async () => ({ urls, downloadUrls: ["https://dl.test/export?id=9"] });
+  await menus.onMenuClick({ menuItemId: "td-page", pageUrl: "https://dl.test/" }, { id: 1, url: "https://dl.test/" });
+  chrome.tabs.sendMessage = async () => ({ urls: [] });
+  const got = sent.filter((x) => x.type === "download").map((m) => m.url);
+  assert.deepEqual(got, ["https://dl.test/files/report.pdf", "https://dl.test/files/archive.zip", "https://dl.test/export?id=9"]);
 });
 
 console.log(`

@@ -9,7 +9,7 @@ public sealed class SilentToast : Form
 {
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
-    private const int MaxVisible = 4;
+    private const int MaxVisible = 3;
     private const int MarginPx = 12;
     private const int GapPx = 8;
 
@@ -17,7 +17,9 @@ public sealed class SilentToast : Form
     private static SynchronizationContext? _sync;
     private static readonly List<SilentToast> Active = new();
 
-    private readonly Action? _onClick;
+    private readonly string _baseTitle;
+    private int _count = 1;
+    private Action? _onClick;
     private readonly System.Windows.Forms.Timer _timer;
     private readonly Color _accent;
     private readonly Label _titleLbl;
@@ -38,6 +40,22 @@ public sealed class SilentToast : Form
             if (_owner is { IsDisposed: true }) return;
             try
             {
+                var existing = Active.FirstOrDefault(t => !t.IsDisposed && string.Equals(t._baseTitle, title, StringComparison.Ordinal));
+                if (existing != null)
+                {
+                    existing._count++;
+                    existing._titleLbl.Text = $"{existing._baseTitle} ({existing._count})";
+                    existing._bodyLbl.Text = subtitle;
+                    existing._onClick = onClick;
+                    existing.Cursor = onClick != null ? Cursors.Hand : Cursors.Default;
+                    existing._titleLbl.Cursor = existing.Cursor;
+                    existing._bodyLbl.Cursor = existing.Cursor;
+                    existing._timer.Stop();
+                    existing._timer.Interval = Math.Max(800, durationMs);
+                    existing._timer.Start();
+                    return;
+                }
+
                 while (Active.Count >= MaxVisible)
                 {
                     var oldest = Active[0];
@@ -110,6 +128,7 @@ public sealed class SilentToast : Form
 
     private SilentToast(string title, string subtitle, Action? onClick, int durationMs, Color accent)
     {
+        _baseTitle = title;
         _onClick = onClick;
         _accent = accent;
 
