@@ -74,6 +74,7 @@ public sealed class InboxService : IDisposable
         catch (Exception) { /* izleyici kurulamazsa yedek zamanlayıcı yeter */ }
         _debounce = new System.Threading.Timer(_ => Drain(), null, Timeout.Infinite, Timeout.Infinite);
         _fallback = new System.Threading.Timer(_ => Drain(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
+        Kick();
     }
 
     private void Kick() { lock (_gate) _debounce?.Change(150, Timeout.Infinite); }

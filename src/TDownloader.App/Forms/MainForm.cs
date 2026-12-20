@@ -76,6 +76,8 @@ public sealed class MainForm : Form
     private string _lastClip = "";
     private bool _clipBusy;
     private string? _extensionDir;
+    private string? _pendingRefreshId;
+    private CancellationTokenSource? _powerActionCts;
 
     [DllImport("user32.dll")] private static extern bool AddClipboardFormatListener(IntPtr h);
     [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(IntPtr h);
@@ -109,18 +111,14 @@ public sealed class MainForm : Form
         MainMenuStrip = _menu;
 
         _tray = BuildTray();
+        SilentToast.Init(this);
         Disposed += (_, _) => _uiGone.TrySetResult();
         _mgr.StartGate = DiskStartGate;
         _sched = new SchedulerService(svc);
         _sched.Notify += msg => UiPost(() =>
         {
             _stMain.Text = msg;
-            try
-            {
-                if (_tray.Visible)
-                    _tray.ShowBalloonTip(3000, Strings.AppName, msg, ToolTipIcon.Info);
-            }
-            catch { }
+            SilentToast.Show(Strings.AppName, msg);
         });
         _sched.ExitRequested += () => UiPost(ExitApp);
         _sched.ExitCountdownChanged += n => UiPost(() => { if (n >= 0) _stMain.Text = Strings.ExitingInSStopTheQueueToCancel(n); });
@@ -206,7 +204,12 @@ public sealed class MainForm : Form
         {
             _stMain.Text = msg + Strings.TryAgainTrayMenu;
             _balloonRetry = RetryFailedCaptures;
-            try { if (_tray.Visible) _tray.ShowBalloonTip(8000, Strings.TDownloaderTryAgain, msg + Strings.ClickToTryAgain, ToolTipIcon.Warning); } catch { }
+            var retry = RetryFailedCaptures;
+            SilentToast.Show(Strings.TDownloaderTryAgain, msg + Strings.ClickToTryAgain, () =>
+            {
+                if (retry != null) { try { retry(); } catch { } }
+                ShowMain();
+            }, durationMs: 8000, accentColor: Theme.Danger);
         });
     }
 
@@ -216,7 +219,7 @@ public sealed class MainForm : Form
         TryUiPost(() =>
         {
             _stMain.Text = Strings.ThisURLIsAlreadyBeingAddedOrHas + url;
-            try { if (_tray.Visible) _tray.ShowBalloonTip(3000, Strings.AppName, Strings.ThisURLIsAlreadyBeingAddedOrHas2, ToolTipIcon.Info); } catch { }
+            SilentToast.Show(Strings.AppName, Strings.ThisURLIsAlreadyBeingAddedOrHas2);
         });
     }
 
@@ -242,6 +245,7 @@ public sealed class MainForm : Form
         tasks.DropDownItems.AddRange(new ToolStripItem[]
         {
             Mi(Strings.AddNewURL, AddUrl, Keys.Control | Keys.N, "add"),
+            Mi("Toplu Ekle...", BatchAdd, Keys.Control | Keys.Shift | Keys.N, "add"),
             Mi(Strings.AddURLFromClipboard, AddFromClipboard, Keys.Control | Keys.V),
             new ToolStripSeparator(),
             Mi(Strings.OpenBrowserExtensionFolder, OpenExtensionFolder, Keys.None, "addon"),
@@ -459,6 +463,7 @@ public sealed class MainForm : Form
         var ctxOpen = Mi(Strings.Open, OpenSelectedFile);
         var ctxFolder = Mi(Strings.ShowInFolder, ShowSelectedInFolder);
         var ctxCopyUrl = Mi(Strings.Copy + " " + Strings.URL, CopySelectedUrl);
+        var ctxRefreshUrl = Mi("İndirme adresini yenile", BeginRefreshSelectedUrl);
         var ctxHash = Mi(Strings.CalculateChecksumHash, ShowSelectedHash, Keys.None, "hash");
         var ctxSep1 = new ToolStripSeparator();
         var ctxResume = Mi(Strings.Resume2, ResumeSelected, Keys.None, "resume");
@@ -471,7 +476,7 @@ public sealed class MainForm : Form
 
         _ctx.Items.AddRange(new ToolStripItem[]
         {
-            ctxOpen, ctxFolder, ctxCopyUrl, ctxHash, ctxSep1,
+            ctxOpen, ctxFolder, ctxCopyUrl, ctxRefreshUrl, ctxHash, ctxSep1,
             ctxResume, ctxStop, ctxProgress, ctxSep2,
             ctxDelete, ctxDisk
         });
@@ -490,6 +495,7 @@ public sealed class MainForm : Form
             bool hasIncomplete = sel.Any(i => i.Status != DownloadStatus.Completed);
 
             ctxCopyUrl.Visible = sel.Count == 1;
+            ctxRefreshUrl.Visible = sel.Count == 1 && sel[0].Status is DownloadStatus.Paused or DownloadStatus.Failed;
             ctxHash.Visible = allCompleted && sel.Count == 1;
             ctxResume.Visible = canResume;
             ctxStop.Visible = canStop;
@@ -728,9 +734,133 @@ public sealed class MainForm : Form
         }
         try
         {
+            var action = i.CompletionAction != PostDownloadAction.None ? i.CompletionAction : _mgr.Settings.CompletionAction;
+            if (action != PostDownloadAction.None)
+                RunPostDownloadAction(i, action);
             if (_mgr.Settings.ShowCompletedDialog) ShowCompleted(i);              // bildirim balonunun yerine tamamlanma penceresi
-            else if (_tray.Visible)   // tek tek tamamlanma balonu, zamanlayıcı "bitince" ayarından bağımsız
-                _tray.ShowBalloonTip(3000, Strings.DownloadCompleted3, Strings.DownloadedSuccessfully(i.FileName), ToolTipIcon.Info);
+            else
+                SilentToast.Show(Strings.DownloadCompleted3, Strings.DownloadedSuccessfully(i.FileName), () => ShowFileLocation(i.SavePath));
+        }
+        catch { }
+    }
+
+    private void RunPostDownloadAction(DownloadItem item, PostDownloadAction action)
+    {
+        switch (action)
+        {
+            case PostDownloadAction.OpenFile:
+                if (File.Exists(item.SavePath) && !ExecutableGuard.IsRisky(item.SavePath))
+                {
+                    try { Process.Start(new ProcessStartInfo(item.SavePath) { UseShellExecute = true })?.Dispose(); } catch { }
+                }
+                else if (ExecutableGuard.IsRisky(item.SavePath))
+                {
+                    SilentToast.Show(Strings.AppName, "Çalıştırılabilir dosya otomatik açılmadı: " + item.FileName, () => ShowFileLocation(item.SavePath), 5000);
+                }
+                break;
+            case PostDownloadAction.OpenFolder:
+                ShowFileLocation(item.SavePath);
+                break;
+            case PostDownloadAction.AntivirusScan:
+                _ = Task.Run(() => RunDefenderScan(item));
+                break;
+            case PostDownloadAction.Sleep:
+                SchedulePowerAction(sleep: true);
+                break;
+            case PostDownloadAction.Shutdown:
+                SchedulePowerAction(sleep: false);
+                break;
+        }
+    }
+
+    private void RunDefenderScan(DownloadItem item)
+    {
+        try
+        {
+            string mpCmd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windows Defender", "MpCmdRun.exe");
+            if (!File.Exists(mpCmd) || !File.Exists(item.SavePath))
+            {
+                SilentToast.Show("Antivirüs taraması", "Defender veya dosya bulunamadı: " + item.FileName, null, 5000, Theme.Danger);
+                return;
+            }
+            var psi = new ProcessStartInfo(mpCmd)
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add("-Scan");
+            psi.ArgumentList.Add("-ScanType");
+            psi.ArgumentList.Add("3");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(item.SavePath);
+            using var proc = Process.Start(psi);
+            if (proc == null) return;
+            proc.WaitForExit(120_000);
+            if (proc.ExitCode == 0)
+                SilentToast.Show("Antivirüs taraması temiz", item.FileName, null, 4000, Theme.Ok);
+            else
+                SilentToast.Show("Antivirüs uyarısı", $"Tehdit veya hata ({proc.ExitCode}): {item.FileName}", () => ShowFileLocation(item.SavePath), 8000, Theme.Danger);
+        }
+        catch (Exception ex)
+        {
+            SilentToast.Show("Antivirüs taraması", ex.Message, null, 5000, Theme.Danger);
+        }
+    }
+
+    private void SchedulePowerAction(bool sleep)
+    {
+        _powerActionCts?.Cancel();
+        _powerActionCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _powerActionCts = cts;
+        string label = sleep ? "Uyku modu" : "Bilgisayarı kapatma";
+        if (!sleep)
+        {
+            try { Process.Start(new ProcessStartInfo("shutdown", "/s /t 15") { CreateNoWindow = true, UseShellExecute = false })?.Dispose(); } catch { }
+            SilentToast.Show(label + " (15 sn)", "İptal etmek için tıklayın.", () =>
+            {
+                cts.Cancel();
+                try { Process.Start(new ProcessStartInfo("shutdown", "/a") { CreateNoWindow = true, UseShellExecute = false })?.Dispose(); } catch { }
+                SilentToast.Show(label, "İptal edildi.");
+            }, durationMs: 14000, accentColor: Theme.Danger);
+        }
+        else
+        {
+            SilentToast.Show(label + " (15 sn)", "İptal etmek için tıklayın.", () =>
+            {
+                cts.Cancel();
+                SilentToast.Show(label, "İptal edildi.");
+            }, durationMs: 14000, accentColor: Theme.Danger);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(15_000, cts.Token).ConfigureAwait(false);
+                    UiPost(() => { try { Application.SetSuspendState(PowerState.Suspend, false, false); } catch { } });
+                }
+                catch (OperationCanceledException) { }
+            });
+        }
+    }
+
+    private static void ShowFileLocation(string savePath)
+    {
+        if (string.IsNullOrEmpty(savePath) || savePath.IndexOfAny(['"', '\0']) >= 0) return;
+        try
+        {
+            if (File.Exists(savePath)) Process.Start("explorer.exe", $"/select,\"{savePath.TrimEnd('\\')}\"")?.Dispose();
+            else
+            {
+                var dir = Path.GetDirectoryName(savePath);
+                if (dir != null && Directory.Exists(dir))
+                {
+                    var psi = new ProcessStartInfo("explorer.exe");
+                    psi.ArgumentList.Add(dir);
+                    Process.Start(psi)?.Dispose();
+                }
+            }
         }
         catch { }
     }
@@ -808,6 +938,38 @@ public sealed class MainForm : Form
         if (d.ShowDialog(Visible ? this : null) == DialogResult.OK) _ = PromptDownloadAsync(d.Url, null, null, null, null, -1, force: true);
     }
 
+    private void BatchAdd()
+    {
+        string? initial = null;
+        if (StaCall.TryRun(ReadClipboardText, ClipboardTimeoutMs, out var clip) && !string.IsNullOrWhiteSpace(clip) && clip.Contains("http", StringComparison.OrdinalIgnoreCase))
+            initial = clip;
+        using var d = new BatchAddDialog(_mgr, initial);
+        if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+        int added = 0;
+        foreach (var u in d.SelectedUrls)
+        {
+            try
+            {
+                _mgr.Add(new AddDownloadRequest(u, SaveFolder: d.SaveFolder, StartNow: d.StartNow));
+                added++;
+            }
+            catch { }
+        }
+        if (added > 0) SilentToast.Show("Toplu indirme", $"{added} indirme kuyruğa eklendi.");
+    }
+
+    private void BeginRefreshSelectedUrl()
+    {
+        var item = Selected().FirstOrDefault();
+        if (item == null) return;
+        _pendingRefreshId = item.Id;
+        SilentToast.Show("Adres yenileme bekleniyor", "Tarayıcıda indirmeyi yeniden başlatın: " + item.FileName, durationMs: 8000);
+        if (!string.IsNullOrWhiteSpace(item.Referrer) && IsHttp(item.Referrer))
+        {
+            try { Process.Start(new ProcessStartInfo(item.Referrer) { UseShellExecute = true })?.Dispose(); } catch { }
+        }
+    }
+
     private void AddFromClipboard()
     {
         if (StaCall.TryRun(ReadClipboardText, ClipboardTimeoutMs, out var clip) && clip != null && IsHttp(clip))
@@ -844,6 +1006,16 @@ public sealed class MainForm : Form
     public async Task<bool> PromptCaptureAsync(string url, string? referrer, string? cookies, string? userAgent, string? fileName, long fileSize, bool force = false)
     {
         if (!IsHttp(url)) return false;
+        if (!force && _pendingRefreshId is { } refreshId)
+        {
+            _pendingRefreshId = null;
+            var target = _mgr.Get(refreshId);
+            if (target != null && _mgr.RefreshItemUrl(refreshId, url, referrer, cookies, userAgent))
+            {
+                SilentToast.Show("Adres yenilendi", target.FileName, () => UiPost(() => OpenProgress(target)));
+                return true;
+            }
+        }
         bool claimed = false;
         if (!force)
         {
@@ -859,7 +1031,8 @@ public sealed class MainForm : Form
                 {
                     if (!ConfirmDiskSpace(null, fileSize, fileName ?? url)) return false;
                     var item = _mgr.Add(new AddDownloadRequest(url, fileName, null, referrer, cookies, userAgent, null, fileSize, true));
-                    OpenProgress(item);
+                    if (_mgr.Settings.ShowProgressOnCapture) OpenProgress(item);
+                    else SilentToast.Show("İndirme başladı", item.FileName, () => OpenProgress(item));
                     return true;
                 }
                 return ShowFileInfo(url, referrer, cookies, userAgent, fileName, fileSize);
@@ -1228,6 +1401,9 @@ public sealed class MainForm : Form
         _sched.Dispose();
         foreach (var d in _dialogs.Values.ToList()) d.Close();
         if (IsHandleCreated) RemoveClipboardFormatListener(Handle);
+        _powerActionCts?.Cancel();
+        _powerActionCts?.Dispose();
+        SilentToast.CloseAll();
         _tray.Visible = false;
         _tray.Dispose();
         _completionSound.Dispose();

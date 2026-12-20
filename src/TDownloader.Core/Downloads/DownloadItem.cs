@@ -35,6 +35,10 @@ public sealed class DownloadItem
     public DownloadKind Kind { get; set; } = DownloadKind.Http;
     /// <summary>External için yt-dlp -f biçim seçicisi.</summary>
     public string? ExternalFormat { get; set; }
+    /// <summary>Bu indirmeye özel hız sınırı (KB/s); 0 = sınırsız.</summary>
+    public int SpeedLimitKBps { get; set; }
+    /// <summary>İndirme bitince uygulanacak isteğe bağlı eylem (None = varsayılan ayarı kullan).</summary>
+    public TDownloader.Core.Settings.PostDownloadAction CompletionAction { get; set; }
 
     /// <summary>Anlık hız (bayt/sn); kalıcı değil.</summary>
     [JsonIgnore] public double SpeedBytesPerSec { get; set; }

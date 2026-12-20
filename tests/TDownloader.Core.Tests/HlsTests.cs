@@ -61,7 +61,7 @@ public sealed class HlsTestServer : IDisposable
                     if (range != null && range.StartsWith("bytes="))
                     {
                         var p = range[6..].Split('-');
-                        long a = long.Parse(p[0]), b = Math.Min(long.Parse(p[1]), body.Length - 1);
+                        long a = long.Parse(p[0]), b = p.Length > 1 && p[1].Length > 0 ? Math.Min(long.Parse(p[1]), body.Length - 1) : body.Length - 1;
                         body = body[(int)a..(int)(b + 1)];
                         c.Response.StatusCode = 206;
                         c.Response.AddHeader("Content-Range", $"bytes {a}-{b}/{total}");

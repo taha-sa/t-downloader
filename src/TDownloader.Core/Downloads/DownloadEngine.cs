@@ -30,6 +30,9 @@ public sealed class DownloadEngine : IDisposable
         public long LastBytes;
         public double Speed;
         public int Retries;
+        public long LastProgressMs;
+        public volatile CancellationTokenSource? ActiveCts;
+        public volatile bool StallCanceled;
     }
 
     private readonly DownloadItem _item;
@@ -38,6 +41,7 @@ public sealed class DownloadEngine : IDisposable
     private readonly string _statePath;
     private readonly EngineOptions _opt;
     private readonly RateLimiter _limiter;
+    private readonly RateLimiter? _itemLimiter;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly object _gate = new();
@@ -55,6 +59,8 @@ public sealed class DownloadEngine : IDisposable
     private int _retiredWorkers;
     private volatile bool _pauseRequested;
     private HostGate _hostGate = null!;
+    private HttpResponseMessage? _probeResponse;
+    public string? ContentDispositionFileName { get; private set; }
 
     public DownloadItem Item => _item;
     /// <summary>Dinamik bölmenin kaç kez gerçekleştiği.</summary>
@@ -67,11 +73,12 @@ public sealed class DownloadEngine : IDisposable
 
     /// <param name="dataRoot">DwnlData klasörü; parça verisi dataRoot\&lt;id&gt;\ altında tutulur.</param>
     public DownloadEngine(DownloadItem item, string dataRoot, EngineOptions? options = null,
-        RateLimiter? limiter = null, HttpClient? http = null)
+        RateLimiter? limiter = null, HttpClient? http = null, RateLimiter? itemLimiter = null)
     {
         _item = item;
         _opt = options ?? new EngineOptions();
         _limiter = limiter ?? new RateLimiter();
+        _itemLimiter = itemLimiter;
         _dir = Path.Combine(dataRoot, ValidateId(item.Id));
         _partPath = Path.Combine(_dir, "data.part");
         _statePath = Path.Combine(_dir, "state.json");
@@ -128,6 +135,7 @@ public sealed class DownloadEngine : IDisposable
             if (_fatal != null) return Fail(_fatal);
             if (ct.IsCancellationRequested && !(_total > 0 && SumDownloaded() >= _total))
             {
+                FlushData();
                 SaveState();
                 PublishProgress(0);
                 SetStatus(DownloadStatus.Paused);
@@ -140,6 +148,7 @@ public sealed class DownloadEngine : IDisposable
         {
             progressStop.Cancel();
             if (progressTask != null) { try { await progressTask.ConfigureAwait(false); } catch { } }
+            FlushData();
             SaveState();
             SetStatus(DownloadStatus.Paused);
             return DownloadStatus.Paused;
@@ -153,6 +162,7 @@ public sealed class DownloadEngine : IDisposable
         }
         finally
         {
+            Interlocked.Exchange(ref _probeResponse, null)?.Dispose();
             _handle?.Dispose();
             _handle = null;
             _item.SpeedBytesPerSec = 0;
@@ -169,13 +179,15 @@ public sealed class DownloadEngine : IDisposable
         _opt.Connections = Math.Clamp(_opt.Connections, 1, 32);
         _hostGate = HostGate.For(HostKey(_item.Url), Math.Clamp(_opt.MaxConnectionsPerHost, 1, EngineHttp.PoolLimit));
         ValidateHeaders();
-        var (total, ranges, etag) = await ProbeAsync(ct).ConfigureAwait(false);
+        var (total, ranges, etag, cdName, probeResp) = await ProbeAsync(ct).ConfigureAwait(false);
         _total = total; _ranges = ranges; _etag = etag;
+        ContentDispositionFileName = cdName;
         if (_item.TotalSize != total) _item.TotalSize = total;
 
         var state = TryLoadState();
+        // Yenilenen URL ile devam: toplam boyut, Range desteği ve ETag uyuyorsa mevcut data.part korunur.
         bool resume = state != null && ranges && total > 0
-            && state.Url == _item.Url && state.TotalSize == total && state.AcceptRanges
+            && state.TotalSize == total && state.AcceptRanges
             && (state.ETag == null || etag == null || state.ETag == etag)
             && state.Segments.Count > 0
             && File.Exists(_partPath) && new FileInfo(_partPath).Length == total;
@@ -186,6 +198,11 @@ public sealed class DownloadEngine : IDisposable
             {
                 Start = s.Start, End = s.End, Position = s.Position, Reserved = s.Position
             }).ToList();
+            if (_segments.Count > 0 && _segments[0].Start == 0 && _segments[0].Position == 0 && probeResp != null)
+                _probeResponse = probeResp;
+            else
+                probeResp?.Dispose();
+            if (state.Url != _item.Url) SaveState();
         }
         else
         {
@@ -218,6 +235,8 @@ public sealed class DownloadEngine : IDisposable
                 using var fs = new FileStream(_partPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             }
             SaveState();
+            if (total != 0 && probeResp != null) _probeResponse = probeResp;
+            else probeResp?.Dispose();
         }
         SyncItem();
     }
@@ -258,7 +277,7 @@ public sealed class DownloadEngine : IDisposable
         return req;
     }
 
-    private async Task<(long total, bool ranges, string? etag)> ProbeAsync(CancellationToken ct)
+    private async Task<(long total, bool ranges, string? etag, string? cdName, HttpResponseMessage? openResp)> ProbeAsync(CancellationToken ct)
     {
         int attempt = 0;
         while (true)
@@ -267,28 +286,35 @@ public sealed class DownloadEngine : IDisposable
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(_opt.ReadTimeout);
-                using var resp = await EngineHttp.SendFollowingAsync(_http, new Uri(_item.Url), u =>
+                var resp = await EngineHttp.SendFollowingAsync(_http, new Uri(_item.Url), u =>
                 {
                     var r = BuildRequest(u);
-                    r.Headers.Range = new RangeHeaderValue(0, 0);
+                    r.Headers.Range = new RangeHeaderValue(0, null);
                     return r;
                 }, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                 string? etag = resp.Headers.ETag?.Tag;
+                string? cdName = resp.Content.Headers.TryGetValues("Content-Disposition", out var cdVals)
+                    ? Util.ContentDispositionParser.Parse(cdVals.FirstOrDefault()) : null;
                 if (resp.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var cr = resp.Content.Headers.ContentRange;
-                    if (cr?.Length is long len) return (len, true, etag);
-                    // toplam boyut bilinmiyor: tek bağlantıya düş
-                    return (-1, false, etag);
+                    if (cr?.Length is long len) return (len, true, etag, cdName, resp);
+                    // toplam boyut bilinmiyor: tek bağlantıya düş (açık yanıtı yine de Worker 0 kullanır)
+                    return (-1, false, etag, cdName, resp);
                 }
                 if (resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
-                    return (0, true, etag); // boş dosya
+                {
+                    resp.Dispose();
+                    return (0, true, etag, cdName, null); // boş dosya
+                }
                 if (resp.StatusCode == HttpStatusCode.OK)
                 {
                     long? cl = resp.Content.Headers.ContentLength;
-                    return (cl ?? -1, false, etag);
+                    return (cl ?? -1, false, etag, cdName, resp);
                 }
-                throw HttpStatusException.From(resp);
+                var httpEx = HttpStatusException.From(resp);
+                resp.Dispose();
+                throw httpEx;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (IOException ex) when (IsDiskFull(ex)) { throw new NonRetryableException("Diskte yeterli alan yok."); }
@@ -429,10 +455,13 @@ public sealed class DownloadEngine : IDisposable
                     // Aynı host için bağlantı tavanı: sıra beklemek zaman aşımına sayılmaz (cts aşağıda kurulur).
                     using var lease = await _hostGate.AcquireAsync(ct).ConfigureAwait(false);
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    w.StallCanceled = false;
+                    w.ActiveCts = cts;
                     cts.CancelAfter(_opt.ReadTimeout);
                     // If-Range: dosya indirme sırasında değiştiyse sunucu 206 yerine 200 döner; parçalar karışmasın (C13).
                     string? ifRange = _ranges && _etag is { } et && !et.StartsWith("W/", StringComparison.Ordinal) ? et : null;
-                    using var resp = await EngineHttp.SendFollowingAsync(_http, new Uri(_item.Url), u =>
+                    HttpResponseMessage? reused = startPos == 0 && w.Index == 0 ? Interlocked.Exchange(ref _probeResponse, null) : null;
+                    using var resp = reused ?? await EngineHttp.SendFollowingAsync(_http, new Uri(_item.Url), u =>
                     {
                         var r = BuildRequest(u);
                         if (_ranges)
@@ -452,6 +481,7 @@ public sealed class DownloadEngine : IDisposable
                         throw new IOException(Strings.TheServerReturnedAnUnexpectedRangeRequestedReceived(startPos, cf));
 
                     w.State = ConnectionState.Receiving;
+                    Volatile.Write(ref w.LastProgressMs, Environment.TickCount64);
                     await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
                     while (true)
                     {
@@ -473,6 +503,7 @@ public sealed class DownloadEngine : IDisposable
                         }
                         // Hız sınırı beklemesi okuma zaman aşımına sayılmasın: zamanlayıcı yalnızca soket okumasını ölçer.
                         cts.CancelAfter(Timeout.InfiniteTimeSpan);
+                        if (_itemLimiter != null) await _itemLimiter.AcquireAsync(n, ct).ConfigureAwait(false);
                         await _limiter.AcquireAsync(n, ct).ConfigureAwait(false);
                         long off; int allow;
                         lock (_gate)
@@ -485,24 +516,31 @@ public sealed class DownloadEngine : IDisposable
                         await RandomAccess.WriteAsync(_handle!, buf.AsMemory(0, allow), off, ct).ConfigureAwait(false);
                         lock (_gate) seg.Position += allow;
                         Interlocked.Add(ref w.Bytes, allow);
+                        Volatile.Write(ref w.LastProgressMs, Environment.TickCount64);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (IOException ex) when (IsDiskFull(ex)) { throw new NonRetryableException("Diskte yeterli alan yok."); }
                 catch (Exception ex) when (IsRetryable(ex))
                 {
-                    if (IsOverloadStatus(ex)) _hostGate.Throttle();
+                    bool stall = w.StallCanceled;
+                    w.StallCanceled = false;
+                    if (!stall && IsOverloadStatus(ex)) _hostGate.Throttle();
                     long before = startPos;
                     lock (_gate)
                     {
                         if (!_ranges) { seg.Position = seg.Start; }
                         seg.Reserved = seg.Position;
-                        if (seg.Position > before) attempt = 0;
+                        if (seg.Position > before || stall) attempt = 0;
                     }
-                    if (++attempt > _opt.MaxRetries) throw;
+                    if (!stall && ++attempt > _opt.MaxRetries) throw;
                     w.State = ConnectionState.Retrying;
                     w.Retries++;
-                    await Task.Delay(Backoff(attempt, ex), ct).ConfigureAwait(false);
+                    if (!stall) await Task.Delay(Backoff(attempt, ex), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    w.ActiveCts = null;
                 }
             }
         }
@@ -542,6 +580,7 @@ public sealed class DownloadEngine : IDisposable
     {
         var sw = Stopwatch.StartNew();
         long lastSave = 0;
+        long lastFlush = 0;
         double lastT = 0;
         long lastTotal = SumDownloaded();
         double speed = 0;
@@ -566,18 +605,56 @@ public sealed class DownloadEngine : IDisposable
                     w.LastBytes = b;
                     w.Speed = w.Speed <= 0 ? wi : w.Speed * 0.85 + wi * 0.15;
                 }
+                if (sw.ElapsedMilliseconds - lastFlush >= _opt.FlushInterval.TotalMilliseconds)
+                {
+                    lastFlush = sw.ElapsedMilliseconds;
+                    FlushData();
+                }
                 if (sw.ElapsedMilliseconds - lastSave >= _opt.StateSaveInterval.TotalMilliseconds)
                 {
                     lastSave = sw.ElapsedMilliseconds;
-                    FlushData();   // durum dosyası diskteki veriden ileri olmasın (C12)
                     SaveState();
                 }
+                CheckStalledWorkers();
                 PublishProgress(speed);
               }
               catch (Exception ex) when (ex is not OperationCanceledException) { /* tek tur hatası döngüyü öldürmesin */ }
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private void CheckStalledWorkers()
+    {
+        if (_workers.Count <= 1 || !_ranges) return;
+        if (_limiter.BytesPerSecond > 0 || (_itemLimiter?.BytesPerSecond ?? 0) > 0) return;
+        long nowMs = Environment.TickCount64;
+        long stallMs = Math.Max(1000, (long)_opt.StallTimeout.TotalMilliseconds);
+        int activeCount = 0;
+        double totalSpeed = 0;
+        foreach (var w in _workers)
+        {
+            if (w.State == ConnectionState.Receiving)
+            {
+                activeCount++;
+                totalSpeed += w.Speed;
+            }
+        }
+        if (activeCount <= 1) return;
+        double avgSpeed = totalSpeed / activeCount;
+        foreach (var w in _workers)
+        {
+            if (w.State != ConnectionState.Receiving) continue;
+            long idleMs = nowMs - Volatile.Read(ref w.LastProgressMs);
+            bool zeroStall = idleMs > stallMs;
+            bool slowStall = idleMs > 5000 && w.Speed < 1024 && avgSpeed > 200 * 1024;
+            if ((zeroStall || slowStall) && w.ActiveCts is { } wcts)
+            {
+                w.StallCanceled = true;
+                Volatile.Write(ref w.LastProgressMs, nowMs);
+                try { wcts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     private long SumDownloaded()
@@ -654,6 +731,7 @@ public sealed class DownloadEngine : IDisposable
         if (expected > 0 && got != expected)
             return Fail(new IOException($"Eksik veri: {got}/{expected}"));
 
+        FlushData();
         _handle?.Dispose(); _handle = null;
         if (expected < 0)
         {

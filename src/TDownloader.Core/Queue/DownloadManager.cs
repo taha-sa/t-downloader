@@ -27,6 +27,7 @@ public sealed class DownloadManager : IAsyncDisposable
         public required Action Stop { get; init; }
         public required Task Task { get; init; }
         public bool Pausing;   // _gate altında
+        public RateLimiter? ItemLimiter;
     }
 
     // Duraklat tamamlanmadan gelen Devam istekleri (motor _active'ten çıkınca yeniden başlatılır).
@@ -347,6 +348,44 @@ public sealed class DownloadManager : IAsyncDisposable
         foreach (var i in Items.Where(i => i.Status is DownloadStatus.Downloading or DownloadStatus.Queued)) Pause(i.Id);
     }
 
+    /// <summary>Tek bir indirmenin hız sınırını günceller (çalışıyorsa anında uygulanır).</summary>
+    public void UpdateItemSpeedLimit(string id, int kbps)
+    {
+        int clamped = Math.Max(0, kbps);
+        Active? act; DownloadItem? item;
+        lock (_gate)
+        {
+            item = _items.FirstOrDefault(i => i.Id == id);
+            if (item == null) return;
+            item.SpeedLimitKBps = clamped;
+            _active.TryGetValue(id, out act);
+        }
+        if (act?.ItemLimiter != null) act.ItemLimiter.BytesPerSecond = (long)clamped * 1024;
+        RequestSave();
+    }
+
+    /// <summary>Süresi dolan indirme adresini günceller ve mevcut data.part ile hemen devam ettirir.</summary>
+    public bool RefreshItemUrl(string id, string newUrl, string? referrer = null, string? cookie = null, string? userAgent = null)
+    {
+        if (!Uri.TryCreate(newUrl, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
+            return false;
+        DownloadItem? item;
+        lock (_gate)
+        {
+            item = _items.FirstOrDefault(i => i.Id == id);
+            if (item == null) return false;
+            item.Url = newUrl;
+            if (!string.IsNullOrWhiteSpace(referrer)) item.Referrer = referrer;
+            if (!string.IsNullOrWhiteSpace(cookie)) item.Cookie = cookie;
+            if (!string.IsNullOrWhiteSpace(userAgent)) item.UserAgent = userAgent;
+            item.Error = null;
+        }
+        ItemChanged?.Invoke(this, item);
+        Save();
+        Start(id);
+        return true;
+    }
+
     private void ProcessQueue()
     {
         List<DownloadItem> toStart = new();
@@ -380,7 +419,8 @@ public sealed class DownloadManager : IAsyncDisposable
         if (item.Kind == DownloadKind.External) { LaunchExternal(item); return; }
         var opt = new EngineOptions { Connections = Settings.EffectiveConnections, MaxConnectionsPerHost = Settings.MaxConnectionsPerHost };
         ConfigureEngine?.Invoke(opt);
-        var engine = new DownloadEngine(item, Paths.DwnlDataDir, opt, Limiter, _http);
+        var itemLimiter = new RateLimiter((long)Math.Max(0, item.SpeedLimitKBps) * 1024);
+        var engine = new DownloadEngine(item, Paths.DwnlDataDir, opt, Limiter, _http, itemLimiter);
         engine.ProgressChanged += (_, p) => Raise(ProgressChanged, p);   // abone istisnası motoru etkilemesin
         engine.StatusChanged += (_, _) => Raise(ItemChanged, item);
         var task = Task.Run(async () =>
@@ -404,7 +444,7 @@ public sealed class DownloadManager : IAsyncDisposable
                 ProcessQueue();
             }
         });
-        _active[item.Id] = new Active { Stop = engine.Pause, Task = task };
+        _active[item.Id] = new Active { Stop = engine.Pause, Task = task, ItemLimiter = itemLimiter };
     }
 
     private bool RemoveActive(string id)

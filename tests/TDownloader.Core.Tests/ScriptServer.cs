@@ -86,7 +86,7 @@ public sealed class ScriptServer : IDisposable
             start = long.Parse(p[0]);
             if (p.Length > 1 && p[1].Length > 0) end = Math.Min(long.Parse(p[1]), Data.Length - 1);
         }
-        bool probe = range != null && start == 0 && end == 0;
+        bool probe = range == "bytes=0-0" || (range == "bytes=0-" && c.Request.Headers["If-Range"] == null);
         lock (Log) Log.Add((DateTime.UtcNow, start, end));
         if (!probe)
         {

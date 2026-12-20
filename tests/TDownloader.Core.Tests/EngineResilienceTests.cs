@@ -34,8 +34,8 @@ public sealed class EngineResilienceTests : IDisposable
         int failedStart0 = 0;
         srv.Custom = async (c, s, e, probe) =>
         {
-            // İlk parçanın (start==0) ilk MaxRetries+1 isteği hemen kopar: o işçi bütçesini doldurur.
-            if (!probe && s == 0 && Interlocked.Increment(ref failedStart0) <= 3) { c.Response.Abort(); return; }
+            // Probe yeniden kullanıldığı için ikinci parçanın (start>0) ilk MaxRetries+1 isteği hemen kopar: o işçi bütçesini doldurur.
+            if (!probe && s > 0 && Interlocked.Increment(ref failedStart0) <= 3) { c.Response.Abort(); return; }
             await srv.Serve(c, s, e);
         };
         var item = NewItem(srv.Url);
@@ -89,7 +89,7 @@ public sealed class EngineResilienceTests : IDisposable
         int hits = 0;
         srv.Custom = async (c, s, e, probe) =>
         {
-            if (!probe && Interlocked.Increment(ref hits) == 1)
+            if (Interlocked.Increment(ref hits) == 1)
             {
                 c.Response.StatusCode = 429; c.Response.AddHeader("Retry-After", "1"); c.Response.Close(); return;
             }
@@ -133,7 +133,7 @@ public sealed class EngineResilienceTests : IDisposable
         using var engine = NewEngine(item, o => { o.Connections = 1; o.ReadTimeout = TimeSpan.FromMilliseconds(250); o.MaxRetries = 20; }, lim);
         var st = await engine.RunAsync();
         Assert.Equal(DownloadStatus.Completed, st);
-        Assert.Equal(2, srv.Requests);   // 1 probe + 1 segment isteği; yeniden bağlanma yok
+        Assert.Equal(1, srv.Requests);   // IDM tek istek: probe akışı doğrudan kullanılır, yeniden bağlanma yok
         Assert.Equal(Sha(srv.Data), Sha(File.ReadAllBytes(item.SavePath)));
     }
 
@@ -149,7 +149,7 @@ public sealed class EngineResilienceTests : IDisposable
         var st = await engine.RunAsync();
         Assert.Equal(DownloadStatus.Completed, st);
         Assert.True(srv.MaxInFlight <= 2, $"eşzamanlı bağlantı {srv.MaxInFlight}");
-        Assert.Equal(1 + 6, srv.Requests);   // probe + 6 parça; zaman aşımıyla yeniden bağlanma yok
+        Assert.Equal(6, srv.Requests);   // IDM tek istek: probe akışı Worker 0 tarafından yeniden kullanılır
         Assert.Equal(Sha(srv.Data), Sha(File.ReadAllBytes(item.SavePath)));
     }
 

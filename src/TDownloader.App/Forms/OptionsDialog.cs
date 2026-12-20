@@ -13,11 +13,12 @@ public sealed class OptionsDialog : DluForm
     private readonly AppSettings _s;
     private readonly Action<AppSettings> _apply;
 
-    private readonly CheckBox _tray, _clip, _showInfo, _showCompleted, _completionSound, _startWithWindows;
+    private readonly CheckBox _tray, _clip, _showInfo, _showProgressOnCapture, _showCompleted, _completionSound, _startWithWindows;
+    private readonly ComboBox _completionAction;
     private readonly NumericUpDown _conn, _concurrent, _limit;
     private readonly TextBox _root, _catFolder;
     private readonly ListView _cats;
-    private readonly CheckBox _capture;
+    private readonly CheckBox _capture, _captureAllTypes;
     private readonly NumericUpDown _minKb;
     private readonly TextBox _types, _excluded;
     private readonly CheckBox _showVideoBtn;
@@ -45,17 +46,23 @@ public sealed class OptionsDialog : DluForm
 
         // --- Genel
         var g = Page(Strings.General);
-        _tray = Put(g, new DarkCheck { Text = Strings.MinimizeToSystemTrayWhenClosingTheWindow, AutoEllipsis = true }, 10, 12, 230, 11);
-        _clip = Put(g, new DarkCheck { Text = Strings.MonitorDownloadableClipboardURLsAndAsk, AutoEllipsis = true }, 10, 28, 230, 11);
-        _showInfo = Put(g, new DarkCheck { Text = Strings.ShowFileInformationForBrowserDownloads, AutoEllipsis = true }, 10, 44, 238, 11);
-        _showCompleted = Put(g, new DarkCheck { Text = Strings.ShowTheCompletedDialogAfterADownload, AutoEllipsis = true }, 10, 60, 238, 11);
-        _completionSound = Put(g, new DarkCheck { Text = Strings.PlayASoundOnCompletion, AutoEllipsis = true }, 10, 76, 238, 11);
-        _startWithWindows = Put(g, new DarkCheck { Text = Strings.StartWithWindows, AutoEllipsis = true }, 10, 92, 238, 11);
-        Put(g, new Label { Text = Strings.DataFolder2 }, 10, 118, 80, 10);
-        Put(g, new TextBox { Text = dataFolder, ReadOnly = true }, 10, 130, 232, 14);
+        _tray = Put(g, new DarkCheck { Text = Strings.MinimizeToSystemTrayWhenClosingTheWindow, AutoEllipsis = true }, 10, 10, 238, 11);
+        _clip = Put(g, new DarkCheck { Text = Strings.MonitorDownloadableClipboardURLsAndAsk, AutoEllipsis = true }, 10, 24, 238, 11);
+        _showInfo = Put(g, new DarkCheck { Text = Strings.ShowFileInformationForBrowserDownloads, AutoEllipsis = true }, 10, 38, 238, 11);
+        _showProgressOnCapture = Put(g, new DarkCheck { Text = "Bilgi kapalıyken ilerleme penceresini aç", AutoEllipsis = true }, 10, 52, 238, 11);
+        _showCompleted = Put(g, new DarkCheck { Text = Strings.ShowTheCompletedDialogAfterADownload, AutoEllipsis = true }, 10, 66, 238, 11);
+        _completionSound = Put(g, new DarkCheck { Text = Strings.PlayASoundOnCompletion, AutoEllipsis = true }, 10, 80, 238, 11);
+        _startWithWindows = Put(g, new DarkCheck { Text = Strings.StartWithWindows, AutoEllipsis = true }, 10, 94, 238, 11);
 
-        Put(g, new Label { Text = Strings.Language }, 10, 154, 70, 12);
-        _language = Put(g, new DarkCombo { DropDownStyle = ComboBoxStyle.DropDownList }, 10, 170, 232, 70);
+        Put(g, new Label { Text = "Bitiş eylemi:" }, 10, 114, 76, 12);
+        _completionAction = Put(g, new DarkCombo { DropDownStyle = ComboBoxStyle.DropDownList }, 88, 112, 154, 70);
+        _completionAction.Items.AddRange(new object[] { "Yok", "Dosyayı aç", "Klasörü aç", "Antivirüs taraması (Defender)", "Uyku", "Bilgisayarı kapat" });
+
+        Put(g, new Label { Text = Strings.DataFolder2 }, 10, 134, 80, 10);
+        Put(g, new TextBox { Text = dataFolder, ReadOnly = true }, 10, 146, 232, 14);
+
+        Put(g, new Label { Text = Strings.Language }, 10, 168, 70, 12);
+        _language = Put(g, new DarkCombo { DropDownStyle = ComboBoxStyle.DropDownList }, 10, 180, 232, 70);
         _language.Items.AddRange(new object[] { Strings.SystemLanguage, Strings.Turkish, Strings.English, Strings.German });
         _language.SelectedIndex = Array.IndexOf(new[] { "", "tr", "en", "de" }, _s.Language);
         if (_language.SelectedIndex < 0) _language.SelectedIndex = 0;
@@ -85,13 +92,14 @@ public sealed class OptionsDialog : DluForm
 
         // --- Tarayıcı yakalama
         var b = Page(Strings.BrowserCapture);
-        _capture = Put(b, new DarkCheck { Text = Strings.CaptureBrowserDownloads, AutoEllipsis = true }, 10, 10, 230, 11);
-        Put(b, new Label { Text = Strings.MinimumFileSizeKB }, 10, 30, 130, 10);
-        _minKb = Put(b, new NumericUpDown { Minimum = 0, Maximum = 10_000_000 }, 150, 28, 70, 14);
-        Put(b, new Label { Text = Strings.FileTypesToCaptureSeparateWithSpaces }, 10, 48, 232, 10);
-        _types = Put(b, new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical }, 10, 60, 232, 50);
-        Put(b, new Label { Text = Strings.ExcludedSitesOnePerLine }, 10, 116, 232, 10);
-        _excluded = Put(b, new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true }, 10, 128, 232, 60);
+        _capture = Put(b, new DarkCheck { Text = Strings.CaptureBrowserDownloads, AutoEllipsis = true }, 10, 10, 238, 11);
+        _captureAllTypes = Put(b, new DarkCheck { Text = "Tüm dosya türlerini yakala (uzantısız/imzalı URL dahil)", AutoEllipsis = true }, 10, 24, 238, 11);
+        Put(b, new Label { Text = Strings.MinimumFileSizeKB }, 10, 44, 130, 10);
+        _minKb = Put(b, new NumericUpDown { Minimum = 0, Maximum = 10_000_000 }, 150, 42, 70, 14);
+        Put(b, new Label { Text = Strings.FileTypesToCaptureSeparateWithSpaces }, 10, 62, 232, 10);
+        _types = Put(b, new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical }, 10, 74, 232, 42);
+        Put(b, new Label { Text = Strings.ExcludedSitesOnePerLine }, 10, 122, 232, 10);
+        _excluded = Put(b, new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true }, 10, 134, 232, 56);
 
         // --- Video
         var v = Page(Strings.Video);
@@ -174,6 +182,8 @@ public sealed class OptionsDialog : DluForm
         _tray.Checked = _s.MinimizeToTrayOnClose;
         _clip.Checked = _s.ClipboardMonitor;
         _showInfo.Checked = _s.ShowFileInfoOnCapture;
+        _showProgressOnCapture.Checked = _s.ShowProgressOnCapture;
+        _completionAction.SelectedIndex = Math.Clamp((int)_s.CompletionAction, 0, _completionAction.Items.Count - 1);
         _showCompleted.Checked = _s.ShowCompletedDialog;
         _completionSound.Checked = _s.PlayCompletionSound;
         _startWithWindows.Checked = _s.StartWithWindows;
@@ -184,6 +194,7 @@ public sealed class OptionsDialog : DluForm
         foreach (var cat in Categories.All)
             _cats.Items.Add(new ListViewItem(new[] { CategoryLabels.Display(cat), _s.CategoryFolders.TryGetValue(cat, out var f) ? f : "" }) { Tag = cat });
         _capture.Checked = _s.BrowserCaptureEnabled;
+        _captureAllTypes.Checked = _s.CaptureAllTypes;
         _minKb.Value = Math.Clamp(_s.MinFileSizeKb, 0, 10_000_000);
         _types.Text = string.Join(" ", _s.FileTypes);
         _excluded.Text = string.Join(Environment.NewLine, _s.ExcludedSites);
@@ -201,6 +212,8 @@ public sealed class OptionsDialog : DluForm
         _s.MinimizeToTrayOnClose = _tray.Checked;
         _s.ClipboardMonitor = _clip.Checked;
         _s.ShowFileInfoOnCapture = _showInfo.Checked;
+        _s.ShowProgressOnCapture = _showProgressOnCapture.Checked;
+        _s.CompletionAction = (PostDownloadAction)Math.Clamp(_completionAction.SelectedIndex, 0, 5);
         _s.ShowCompletedDialog = _showCompleted.Checked;
         _s.PlayCompletionSound = _completionSound.Checked;
         _s.StartWithWindows = _startWithWindows.Checked;
@@ -213,6 +226,7 @@ public sealed class OptionsDialog : DluForm
             if (!string.IsNullOrWhiteSpace(li.SubItems[1].Text)) catFolders[(string)li.Tag!] = li.SubItems[1].Text;
         _s.CategoryFolders = catFolders;
         _s.BrowserCaptureEnabled = _capture.Checked;
+        _s.CaptureAllTypes = _captureAllTypes.Checked;
         _s.MinFileSizeKb = (int)_minKb.Value;
         _s.FileTypes = _types.Text.Split(new[] { ' ', ',', ';', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)
             .Select(x => x.TrimStart('.').ToLowerInvariant()).Distinct().ToList();

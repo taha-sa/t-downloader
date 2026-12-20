@@ -103,6 +103,16 @@ public sealed class HostRunner
     }
 
     private DateTime _lastLaunchOk = DateTime.MinValue;
+    public Func<bool> IsAppProcessRunning { get; set; } = DefaultIsAppProcessRunning;
+
+    public static bool DefaultIsAppProcessRunning()
+    {
+        try { return Process.GetProcessesByName("TDownloader").Length > 0; }
+        catch { return false; }
+    }
+
+    public static bool ShouldLaunchApp(DateTime lastLaunchOk, DateTime utcNow, TimeSpan throttle, Func<bool> isAppRunning) =>
+        utcNow - lastLaunchOk > throttle || !isAppRunning();
 
     /// <summary>
     /// download: App çalışıyorsa pipe'a iletir (App hemen downloadResult döner = ACK). Çalışmıyorsa isteği gelen kutusuna
@@ -132,7 +142,7 @@ public sealed class HostRunner
         catch (Exception ex) { _log.Write("Gelen kutusuna yazılamadı: " + ex.Message); }
 
         bool ok = spooled != null;
-        if (ok && DateTime.UtcNow - _lastLaunchOk > TimeSpan.FromSeconds(5))
+        if (ok && ShouldLaunchApp(_lastLaunchOk, DateTime.UtcNow, TimeSpan.FromSeconds(5), IsAppProcessRunning))
         {
             ok = TryLaunchApp();
             if (ok) _lastLaunchOk = DateTime.UtcNow; else _lastLaunchFailure = DateTime.UtcNow;

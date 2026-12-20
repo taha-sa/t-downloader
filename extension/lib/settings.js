@@ -20,6 +20,7 @@ export function applyAppSettings(msg) {
     ...appSettings,
     language: typeof msg.language === "string" ? msg.language : appSettings.language,
     interceptEnabled: msg.interceptEnabled ?? appSettings.interceptEnabled,
+    captureAllTypes: typeof msg.captureAllTypes === "boolean" ? msg.captureAllTypes : appSettings.captureAllTypes,
     minFileSizeKb: Number.isFinite(msg.minFileSizeKb) ? msg.minFileSizeKb : appSettings.minFileSizeKb,
     excludedSites: Array.isArray(msg.excludedSites) ? msg.excludedSites : appSettings.excludedSites,
     fileTypes: Array.isArray(msg.fileTypes) ? msg.fileTypes : appSettings.fileTypes,

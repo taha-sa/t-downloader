@@ -6,16 +6,18 @@ namespace TDownloader.Core.Downloads;
 public sealed class EngineOptions
 {
     /// <summary>Bağlantı sayısı (1–32).</summary>
-    public int Connections { get; set; } = 8;
+    public int Connections { get; set; } = 16;
     /// <summary>Dinamik bölmede en küçük parça (varsayılan 1 MB).</summary>
-    public long MinSplitSize { get; set; } = 1024 * 1024;
+    public long MinSplitSize { get; set; } = 256 * 1024;
     /// <summary>Bağlantı başına art arda hata sonrası vazgeçme sayısı (ilerleme olunca sayaç sıfırlanır).</summary>
     public int MaxRetries { get; set; } = 8;
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1.5);
     public TimeSpan ReadTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public TimeSpan ProgressInterval { get; set; } = TimeSpan.FromMilliseconds(250);
-    public TimeSpan StateSaveInterval { get; set; } = TimeSpan.FromSeconds(1);
-    public int BufferSize { get; set; } = 64 * 1024;
+    public TimeSpan StateSaveInterval { get; set; } = TimeSpan.FromSeconds(2);
+    public TimeSpan FlushInterval { get; set; } = TimeSpan.FromSeconds(15);
+    public TimeSpan StallTimeout { get; set; } = TimeSpan.FromSeconds(12);
+    public int BufferSize { get; set; } = 256 * 1024;
     /// <summary>Aynı host (host:port) için tüm indirmelerin toplam etkin bağlantı tavanı (varsayılan 32, en çok 64).</summary>
     public int MaxConnectionsPerHost { get; set; } = 32;
 }
@@ -134,6 +136,7 @@ public static class EngineHttp
             // Tarayıcılar gibi başlık değerleri UTF-8 gönderilir: ASCII dışı çerez/UA tüm indirmeyi düşürmesin (C11).
             RequestHeaderEncodingSelector = (_, _) => System.Text.Encoding.UTF8,
             MaxConnectionsPerServer = PoolLimit,
+            EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectTimeout = TimeSpan.FromSeconds(30),
         };

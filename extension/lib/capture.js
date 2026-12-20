@@ -166,7 +166,7 @@ export async function onDownloadCreated(item) {
 // gorunmez. ACK yoksa / host hata verdiyse / desteklenmeyen durumda suggest() cagrilir: indirme ASLA kaybolmaz.
 // onCreated yolu yalnizca ikincil guvenlik agidir (onDeterminingFilename hic gelmezse).
 // =====================================================================================================================
-export const takeover = { ackMs: 2000, safetyNetMs: 4000, uiHoldMs: 10000 };
+export const takeover = { ackMs: 5000, safetyNetMs: 4000, uiHoldMs: 10000 };
 
 const determined = new Set();   // onDeterminingFilename'in gordugu tarayici indirme kimlikleri
 const legacy = new Set();       // eski (onCreated) yolun ele aldiklari

@@ -126,11 +126,14 @@ await test("classifyMedia: yolun sonunda olmayan m3u8/mpd", () => {
   assert.equal(proto.originOf("blob:https://a/1"), "");
 });
 await test("decideCapture", () => {
-  const s = { ...proto.DEFAULT_SETTINGS, minFileSizeKb: 100, excludedSites: ["bad.test"] };
+  const s = { ...proto.DEFAULT_SETTINGS, captureAllTypes: false, minFileSizeKb: 100, excludedSites: ["bad.test"] };
   assert.equal(proto.decideCapture(s, { url: "https://x/a.zip", referrer: "", filename: "a.zip", fileSize: 500000 }).capture, true);
   assert.equal(proto.decideCapture(s, { url: "https://x/a.zip", referrer: "", filename: "a.zip", fileSize: 10 }).reason, "small");
   assert.equal(proto.decideCapture(s, { url: "https://cdn.bad.test/a.zip", referrer: "", filename: "a.zip", fileSize: -1 }).reason, "excluded");
-  assert.equal(proto.decideCapture(s, { url: "https://x/a.txt", referrer: "", filename: "a.txt", fileSize: -1 }).reason, "type");
+  assert.equal(proto.decideCapture(s, { url: "https://x/a.xyzunknown", referrer: "", filename: "a.xyzunknown", fileSize: -1 }).reason, "type");
+  const all = { ...s, captureAllTypes: true };
+  assert.equal(proto.decideCapture(all, { url: "https://x/download?token=abc", referrer: "", filename: "", fileSize: -1 }).capture, true);
+  assert.equal(proto.decideCapture(all, { url: "https://x/a.xyzunknown", referrer: "", filename: "a.xyzunknown", fileSize: -1 }).capture, true);
   assert.equal(proto.decideCapture({ ...s, interceptEnabled: false }, { url: "https://x/a.zip", referrer: "", filename: "", fileSize: -1 }).reason, "off");
 });
 
@@ -1165,7 +1168,7 @@ await test("onDeterminingFilename: ACK gelmezse zaman aşımı -> suggest()", as
   });
   assert.equal(r.n, 1);
   assert.ok(Date.now() - t0 >= 50);
-  capture.takeover.ackMs = 2000;
+  capture.takeover.ackMs = 5000;
 });
 await test("onDeterminingFilename: desteklenmeyen/hariç durumlar -> suggest(), host'a hiçbir şey gitmez", async () => {
   const cases = [
@@ -1187,8 +1190,9 @@ await test("onDeterminingFilename: desteklenmeyen/hariç durumlar -> suggest(), 
   assert.equal((await det(item())).suggested, 1, "Alt basılı"); capture.setAlt(0);
   resetDet(); settings.setUserCapture(false);
   assert.equal((await det(item())).suggested, 1, "kullanıcı kapattı"); settings.setUserCapture(true);
-  resetDet(); settings.applyAppSettings({ fileTypes: ["pdf"] });
+  resetDet(); settings.applyAppSettings({ captureAllTypes: false, fileTypes: ["pdf"] });
   assert.equal((await det(item())).suggested, 1, "tür dışı (zip)");
+  settings.applyAppSettings({ captureAllTypes: true });
   resetDet(); settings.applyAppSettings({ minFileSizeKb: 9_000_000 });
   assert.equal((await det(item())).suggested, 1, "çok küçük dosya");
   resetDet(); settings.applyAppSettings({ excludedSites: ["dl.test"] });
@@ -1209,7 +1213,7 @@ await test("Y1: devralınmayan HER dal tarayıcı indirme arayüzünü (balon/ra
     ["Alt", () => capture.setAlt(5000), item()],
     ["gizli", () => {}, item({ incognito: true })],
     ["kendi", () => {}, item({ byExtensionId: "ext-self" })],
-    ["tür kuralı", () => settings.applyAppSettings({ fileTypes: ["pdf"] }), item()],
+    ["tür kuralı", () => settings.applyAppSettings({ captureAllTypes: false, fileTypes: ["pdf"] }), item()],
     ["boyut kuralı", () => settings.applyAppSettings({ minFileSizeKb: 9_000_000 }), item()],
     ["hariç site", () => settings.applyAppSettings({ excludedSites: ["dl.test"] }), item()],
     ["bu sitede duraklat", () => settings.setHostPaused("dl.test", true), item()],
@@ -1226,7 +1230,7 @@ await test("Y1: devralınmayan HER dal tarayıcı indirme arayüzünü (balon/ra
     const r = await det(it);
     assert.equal(r.suggested, 1, name + ": suggest");
     if (name !== "devralma kapalı") assert.ok(uiCalls.includes(true), name + ": arayüz geri açılmalı");
-    capture.setAlt(0); settings.setHostPaused("dl.test", false);
+    capture.setAlt(0); settings.setHostPaused("dl.test", false); settings.applyAppSettings({ captureAllTypes: true });
   }
   resetDet();
 });

@@ -21,6 +21,8 @@ const emitStatus = () => { for (const fn of [...statusListeners]) { try { fn(por
 
 export function connect() {
   if (port) return;
+  if (timer) { clearTimeout(timer); timer = null; }
+  backoff = MIN_BACKOFF;
   let p;
   try {
     p = chrome.runtime.connectNative(HOST_NAME);

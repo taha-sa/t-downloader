@@ -3,15 +3,17 @@ export const HOST_NAME = "com.tdownloader.host";
 
 export const DEFAULT_SETTINGS = {
   interceptEnabled: true,
+  captureAllTypes: true,   // tüm HTTP/HTTPS indirmelerini yakala (uzantısız/imzalı URL dahil)
   showVideoButton: true,   // sayfa içi "T-Downloader ile İndir" düğmesi
   nativeButton: false,     // eski yerel düğme penceresi (videoGeometry); varsayılan kapalı
   minFileSizeKb: 0,
   excludedSites: [],
-  // Boş liste = tüm türler. Varsayılan: yaygın arşiv/program/belge/medya.
+  // Boş liste veya captureAllTypes=true = tüm türler.
   fileTypes: [
-    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img",
-    "exe", "msi", "msix", "apk", "dmg", "deb", "rpm",
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "cab", "iso", "img",
+    "exe", "msi", "msix", "apk", "dmg", "deb", "rpm", "vsix", "whl", "jar", "bin",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "txt", "epub", "sql",
+    "png", "jpg", "jpeg", "webp", "svg", "psd", "blend", "torrent",
     "mp3", "flac", "wav", "aac", "m4a", "ogg",
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
   ],
@@ -187,8 +189,8 @@ export function decideCapture(settings, d) {
   if (d.fileSize >= 0 && d.fileSize < (settings.minFileSizeKb || 0) * 1024) {
     return { capture: false, reason: "small" };
   }
-  const types = (settings.fileTypes || []).map((t) => String(t).toLowerCase().replace(/^\./, ""));
-  if (types.length) {
+  const types = (settings.fileTypes || []).map((t) => String(t).toLowerCase().replace(/^\./, "")).filter(Boolean);
+  if (settings.captureAllTypes !== true && types.length > 0) {
     const ext = extOf(d.filename) || extOf(d.url);
     if (!types.includes(ext)) return { capture: false, reason: "type" };
   }

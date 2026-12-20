@@ -82,10 +82,10 @@ public sealed record QualitySelectMessage(string SelectionId, int Index) : IpcMe
 public sealed record HideButtonMessage(int TabId) : IpcMessage;
 
 public sealed record SettingsMessage(bool InterceptEnabled, int MinFileSizeKb, List<string> ExcludedSites, List<string> FileTypes,
-    bool ShowVideoButton = true, bool NativeButton = false, string Language = "") : IpcMessage
+    bool ShowVideoButton = true, bool NativeButton = false, string Language = "", bool CaptureAllTypes = true) : IpcMessage
 {
     public static SettingsMessage From(AppSettings s) =>
-        new(s.BrowserCaptureEnabled, s.MinFileSizeKb, s.ExcludedSites.ToList(), s.FileTypes.ToList(), s.ShowVideoButton, s.UseNativeVideoButton, System.Globalization.CultureInfo.CurrentUICulture.Name);
+        new(s.BrowserCaptureEnabled, s.MinFileSizeKb, s.ExcludedSites.ToList(), s.FileTypes.ToList(), s.ShowVideoButton, s.UseNativeVideoButton, System.Globalization.CultureInfo.CurrentUICulture.Name, s.CaptureAllTypes);
 }
 
 public static class IpcSerializer

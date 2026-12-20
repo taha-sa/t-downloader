@@ -89,8 +89,9 @@ public sealed class ProgressDialog : DluForm
     private readonly Action? _saveSettings;
     private readonly string _id;
     private readonly Label _url, _status, _size, _done, _speed, _eta, _resume, _connCaption;
-    private readonly NumericUpDown _speedLimit;
-    private readonly DarkCheck _chkCompletedDlg, _chkSound;
+    private readonly NumericUpDown _speedLimit, _itemSpeedLimit;
+    private readonly DarkCheck _chkItemSpeedLimit, _chkCompletedDlg, _chkSound;
+    private readonly DarkCombo _completionAction;
     private readonly ProgressBar _bar;
     private readonly SegmentBar _seg;
     private readonly BufferedListView _list;
@@ -128,19 +129,46 @@ public sealed class ProgressDialog : DluForm
         }
         (_status, _size, _done, _speed, _eta, _resume) = (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]);
 
-        // Sekme 2: Hız sınırlayıcı (IDM Speed Limiter)
+        // Sekme 2: Hız sınırlayıcı (IDM Speed Limiter - indirme bazlı + genel)
         var tabLimit = new TabPage(Strings.TransferSpeed) { BackColor = Theme.Bg, ForeColor = Theme.Text };
-        tabLimit.Controls.Add(new Label { Text = Strings.SpeedLimitKBS0Unlimited, ForeColor = Theme.Text, Bounds = Dlu.R(10, 14, 240, 12) });
+        _chkItemSpeedLimit = new DarkCheck
+        {
+            Text = "Bu indirme için hız sınırı uygula",
+            Checked = item.SpeedLimitKBps > 0,
+            Bounds = Dlu.R(10, 10, 260, 13)
+        };
+        _itemSpeedLimit = new NumericUpDown
+        {
+            Minimum = 1, Maximum = 1_000_000, Increment = 100,
+            Value = Math.Clamp(item.SpeedLimitKBps > 0 ? item.SpeedLimitKBps : 1024, 1, 1_000_000),
+            Enabled = item.SpeedLimitKBps > 0,
+            Bounds = Dlu.R(10, 26, 86, 14)
+        };
+        tabLimit.Controls.Add(new Label { Text = "KB/s", ForeColor = Theme.TextDim, Bounds = Dlu.R(100, 28, 30, 10) });
+        var btnApplyItemSpeed = new Button { Text = Strings.Apply, Bounds = Dlu.R(134, 25, 60, 15) };
+        void ApplyItemLimit()
+        {
+            _itemSpeedLimit.Enabled = _chkItemSpeedLimit.Checked;
+            _mgr.UpdateItemSpeedLimit(_id, _chkItemSpeedLimit.Checked ? (int)_itemSpeedLimit.Value : 0);
+        }
+        _chkItemSpeedLimit.CheckedChanged += (_, _) => ApplyItemLimit();
+        btnApplyItemSpeed.Click += (_, _) => ApplyItemLimit();
+        tabLimit.Controls.Add(_chkItemSpeedLimit);
+        tabLimit.Controls.Add(_itemSpeedLimit);
+        tabLimit.Controls.Add(btnApplyItemSpeed);
+
+        tabLimit.Controls.Add(new Label { Text = Strings.SpeedLimitKBS0Unlimited, ForeColor = Theme.TextDim, Bounds = Dlu.R(10, 52, 260, 11) });
         _speedLimit = new NumericUpDown
         {
             Minimum = 0, Maximum = 1_000_000, Increment = 100,
             Value = Math.Clamp(_mgr.Settings.SpeedLimitKBps, 0, 1_000_000),
-            Bounds = Dlu.R(10, 30, 86, 14)
+            Bounds = Dlu.R(10, 66, 86, 14)
         };
-        var btnApplySpeed = new Button { Text = Strings.Apply, Bounds = Dlu.R(104, 29, 60, 15) };
+        var btnApplySpeed = new Button { Text = Strings.Apply, Bounds = Dlu.R(104, 65, 60, 15) };
         btnApplySpeed.Click += (_, _) =>
         {
             _mgr.Settings.SpeedLimitKBps = (int)_speedLimit.Value;
+            _mgr.UpdateSettings(_mgr.Settings);
             _saveSettings?.Invoke();
         };
         tabLimit.Controls.Add(_speedLimit);
@@ -152,18 +180,29 @@ public sealed class ProgressDialog : DluForm
         {
             Text = Strings.ShowTheCompletedDialogAfterADownload,
             Checked = _mgr.Settings.ShowCompletedDialog,
-            Bounds = Dlu.R(10, 14, 310, 14)
+            Bounds = Dlu.R(10, 10, 310, 14)
         };
         _chkSound = new DarkCheck
         {
             Text = Strings.PlayASoundOnCompletion,
             Checked = _mgr.Settings.PlayCompletionSound,
-            Bounds = Dlu.R(10, 34, 310, 14)
+            Bounds = Dlu.R(10, 28, 310, 14)
         };
         _chkCompletedDlg.CheckedChanged += (_, _) => { _mgr.Settings.ShowCompletedDialog = _chkCompletedDlg.Checked; _saveSettings?.Invoke(); };
         _chkSound.CheckedChanged += (_, _) => { _mgr.Settings.PlayCompletionSound = _chkSound.Checked; _saveSettings?.Invoke(); };
         tabOpts.Controls.Add(_chkCompletedDlg);
         tabOpts.Controls.Add(_chkSound);
+
+        tabOpts.Controls.Add(new Label { Text = "Bu indirme bitince:", ForeColor = Theme.TextDim, Bounds = Dlu.R(10, 52, 110, 12) });
+        _completionAction = new DarkCombo { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = Dlu.R(10, 66, 190, 70) };
+        _completionAction.Items.AddRange(new object[] { "Varsayılan (Ayarlar)", "Dosyayı aç", "Klasörü aç", "Antivirüs taraması (Defender)", "Uyku", "Bilgisayarı kapat" });
+        _completionAction.SelectedIndex = Math.Clamp((int)item.CompletionAction, 0, 5);
+        _completionAction.SelectedIndexChanged += (_, _) =>
+        {
+            var cur = _mgr.Get(_id);
+            if (cur != null) { cur.CompletionAction = (TDownloader.Core.Settings.PostDownloadAction)Math.Clamp(_completionAction.SelectedIndex, 0, 5); _mgr.Save(); }
+        };
+        tabOpts.Controls.Add(_completionAction);
 
         tabs.TabPages.Add(tabStatus);
         tabs.TabPages.Add(tabLimit);
